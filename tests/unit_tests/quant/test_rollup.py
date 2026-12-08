@@ -1,6 +1,7 @@
 import logging
 
 import pytest
+from pyspark import StorageLevel
 from pyspark.sql import SparkSession
 from pyspark.sql.types import (
     BooleanType,
@@ -538,6 +539,7 @@ def test_roll_up_directlfq_handles_long_entity_strings_without_leaking_ids(
 
 def test_quantify_proteins_directlfq_uses_primary_and_additional_tracks_without_semantics(
     intensity_confidence_dataset,
+    request,
 ):
     pytest.importorskip("directlfq")
 
@@ -545,6 +547,9 @@ def test_quantify_proteins_directlfq_uses_primary_and_additional_tracks_without_
         intensity_confidence_dataset,
         qvalue_threshold=0.05,
     )
+
+    request.addfinalizer(rolled.data.unpersist)
+    assert rolled.data.storageLevel == StorageLevel.MEMORY_AND_DISK_DESER
 
     rows = {
         (row["sample"], row["protein_group"]): row.asDict()
@@ -566,6 +571,7 @@ def test_quantify_proteins_directlfq_uses_primary_and_additional_tracks_without_
 
 def test_quantify_proteins_directlfq_uses_semantic_names_when_available(
     semantic_intensity_confidence_dataset,
+    request,
 ):
     pytest.importorskip("directlfq")
 
@@ -573,6 +579,8 @@ def test_quantify_proteins_directlfq_uses_semantic_names_when_available(
         semantic_intensity_confidence_dataset,
         qvalue_threshold=0.05,
     )
+
+    request.addfinalizer(rolled.data.unpersist)
 
     rows = {
         (row["sample"], row["protein_group"]): row.asDict()
