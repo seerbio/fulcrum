@@ -450,7 +450,9 @@ def _get_mod_heuristic_tbl():
             MOD("Arg10", (float)10.008269, 1),
             MOD("UniMod:268", (float)6.013809, 1),
             MOD("UniMod:269", (float)10.027228, 1)
-            """.splitlines(keepends=False)
+            """.splitlines(
+                keepends=False
+            )
             if (m := _mod_heuristic_tbl_pattern.match(row))
         ]
     return _mod_heuristic_tbl
