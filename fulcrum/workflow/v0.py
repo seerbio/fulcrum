@@ -109,11 +109,12 @@ def v0_workflow(
     if not psms:
         raise ValueError("Got invalid PSM dataset from search backend!")
 
-    _logger.info(
-        "Search stage found %d PSMs in %.02f sec",
-        psms.data.count(),
-        search_end - search_start,
-    )
+    if _logger.isEnabledFor(_logging.INFO):
+        _logger.info(
+            "Search stage found %d PSMs in %.02f sec",
+            psms.data.count(),
+            search_end - search_start,
+        )
 
     model_start = _time()
 
@@ -161,19 +162,22 @@ def v0_workflow(
 
     conf_end = _time()
 
-    n_confs = conf.data.count()
-    _logger.info(
-        "Assigned confidence to %d PSMs or peptides in %.02f sec",
-        n_confs,
-        conf_end - conf_start,
-    )
+    log_confidence_count = _logger.isEnabledFor(_logging.INFO)
+    if log_confidence_count:
+        n_confs = conf.data.count()
+        _logger.info(
+            "Assigned confidence to %d PSMs or peptides in %.02f sec",
+            n_confs,
+            conf_end - conf_start,
+        )
 
     test_fdr = 0.01  # TODO
-    _logger.info(
-        "Found %d PSMs or peptides at %.0f%% FDR",
-        conf.data.filter(conf.qvalues <= test_fdr).count(),
-        100 * test_fdr,
-    )
+    if _logger.isEnabledFor(_logging.INFO):
+        _logger.info(
+            "Found %d PSMs or peptides at %.0f%% FDR",
+            conf.data.filter(conf.qvalues <= test_fdr).count(),
+            100 * test_fdr,
+        )
 
     if output:
         if isinstance(output, str):
@@ -189,11 +193,12 @@ def v0_workflow(
 
         output_end = _time()
 
-        _logger.info(
-            "Wrote results for %d PSMs or peptides in %.02f sec",
-            n_confs,
-            output_end - output_start,
-        )
+        if log_confidence_count:
+            _logger.info(
+                "Wrote results for %d PSMs or peptides in %.02f sec",
+                n_confs,
+                output_end - output_start,
+            )
     else:
         output_result = None
 
