@@ -70,6 +70,8 @@ def quantify_proteins_directlfq(
 
     Returns
     -------
+    ProteinIntensityDataset
+        Cached protein intensities. Release with ``result.data.unpersist()``.
     """
     feature_key_columns = [dset.peptide_column]
     if (
@@ -99,7 +101,7 @@ def quantify_proteins_directlfq(
     )
 
     return ProteinIntensityDataset(
-        rolled,
+        rolled.cache(),
         sample_column=dset.sample_column,
         intensity_column=intensity_column,
         intensity_columns=list(output_intensity_columns.values()),
