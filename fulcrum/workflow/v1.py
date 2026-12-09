@@ -246,12 +246,13 @@ def v1_workflow(
 
     conf_end = _time()
 
-    n_confs = conf.data.count()
-    _logger.info(
-        "Assigned confidence to %d PSMs or peptides in %.02f sec",
-        n_confs,
-        conf_end - conf_start,
-    )
+    if _logger.isEnabledFor(_logging.INFO):
+        n_confs = conf.data.count()
+        _logger.info(
+            "Assigned confidence to %d PSMs or peptides in %.02f sec",
+            n_confs,
+            conf_end - conf_start,
+        )
 
     test_fdr = 0.01  # TODO
     if _logger.isEnabledFor(_logging.INFO):
