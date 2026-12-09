@@ -270,19 +270,23 @@ def v1_workflow(
     # into a single string to get them into Spark via Pandas; ideally this could be avoided by using
     # Arrow instead as the interchange between Polars and Spark.
     protein_delim = conf.protein_delim or ";"
+    inference = inference.select(
+        _pl.col("peptide").alias(conf.peptide_column),
+        *[
+            _pl.col(c).list.unique().list.sort().list.join(protein_delim)
+            for c in ["protein_group", "all_proteins"]
+            if c in inference.columns
+        ],
+        "proteotypic",
+    )
     inference_spark = conf.data.sparkSession.createDataFrame(
-        inference.select(
-            _pl.col("peptide").alias(conf.peptide_column),
-            *[
-                _pl.col(c).list.unique().list.sort().list.join(protein_delim)
-                for c in ["protein_group", "all_proteins"]
-                if c in inference.columns
-            ],
-            "proteotypic",
-        ).to_pandas()
+        inference.to_pandas()
     )
 
     assert "protein_group" in inference_spark.columns
+
+    if inference.estimated_size() <= 64 * 1024 * 1024:  # 64 MiB
+        inference_spark = _fns.broadcast(inference_spark)
 
     if _logger.isEnabledFor(_logging.INFO):
         _logger.info(
