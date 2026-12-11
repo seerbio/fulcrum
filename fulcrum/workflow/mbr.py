@@ -481,29 +481,27 @@ def mbr_workflow(
         },
     }
 
+    firstpass_lookup = firstpass_confs_inferred.data.select(
+        firstpass_confs_inferred.peptides.alias(base_conf.peptide_column),
+        firstpass_confs_inferred.charges.alias(base_conf.charge_column),
+        firstpass_confs_inferred.qvalues.alias("library-qvalue"),
+        *(
+            firstpass_confs_inferred.errprobs.alias("library-errprob")
+            for c in [firstpass_confs_inferred.errprob_column]
+            if c
+        ),
+        "protein_group",
+        *(
+            c
+            for c in ["all_proteins"]
+            if c in firstpass_confs_inferred.data.columns
+        ),
+        "proteotypic",
+    )
+
     confs_inferred = base_conf.with_data(
         base_conf.data.join(
-            firstpass_confs_inferred.data.select(
-                firstpass_confs_inferred.peptides.alias(
-                    base_conf.peptide_column
-                ),
-                firstpass_confs_inferred.charges.alias(
-                    base_conf.charge_column
-                ),
-                firstpass_confs_inferred.qvalues.alias("library-qvalue"),
-                *(
-                    firstpass_confs_inferred.errprobs.alias("library-errprob")
-                    for c in [firstpass_confs_inferred.errprob_column]
-                    if c
-                ),
-                "protein_group",
-                *(
-                    c
-                    for c in ["all_proteins"]
-                    if c in firstpass_confs_inferred.data.columns
-                ),
-                "proteotypic",
-            ),
+            _fns.broadcast(firstpass_lookup),
             on=[base_conf.peptide_column, base_conf.charge_column],
             how="leftouter",
         ).withColumns(
