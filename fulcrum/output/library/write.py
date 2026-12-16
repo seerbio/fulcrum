@@ -186,9 +186,9 @@ def write_library(
     # 1. Filter / normalize
     psms = filter_psms(peptides, threshold_col, qval_thresh, include_decoys)
 
-    if _logger.isEnabledFor(_logging.INFO):
+    if _logger.isEnabledFor(_logging.DEBUG):
         n_filt = psms.data.count()
-        _logger.info("Building library from %d PSMs (after filtering)", n_filt)
+        _logger.debug("Building library from %d PSMs (after filtering)", n_filt)
         assert n_filt >= 0
     else:
         assert not psms.data.isEmpty()
@@ -231,18 +231,20 @@ def write_library(
             else []
         )
 
-        if _logger.isEnabledFor(_logging.INFO):
+        if _logger.isEnabledFor(_logging.DEBUG):
             n_rows = joined_df.count()
-            _logger.info("Will write %d entries to library", n_rows)
+            _logger.debug("Will write %d entries to library", n_rows)
             assert n_rows > 0
+        else:
+            assert not joined_df.isEmpty()
     else:
         spectra: _SpectraDataset = _spectra_backend(
             norm_psms, **peptide_kwargs, **kwargs
         )
 
-        if _logger.isEnabledFor(_logging.INFO):
+        if _logger.isEnabledFor(_logging.DEBUG):
             n_spec = spectra.data.count()
-            _logger.info("Found %d spectra", n_spec)
+            _logger.debug("Found %d spectra", n_spec)
             assert n_spec > 0
         else:
             assert not spectra.data.isEmpty()
@@ -273,12 +275,14 @@ def write_library(
             else []
         )
 
-        if _logger.isEnabledFor(_logging.INFO):
+        if _logger.isEnabledFor(_logging.DEBUG):
             n_rows = joined_df.count()
-            _logger.info(
+            _logger.debug(
                 "Will write %d entries to library (after join)", n_rows
             )
             assert n_rows > 0
+        else:
+            assert not joined_df.isEmpty()
 
     # Selecting this "explodes" the peaklist into one row per fragment peak
     peak = _peaklist_to_pairs(_fns.col(peaklist_col)).alias("__peak")
@@ -346,17 +350,35 @@ def write_library(
                 "Will write library to %s (for %s)", location, _orig_loc
             )
 
-        # Cast to avoid warning from mypy
-        df: _pd.DataFrame = _cast(_pd.DataFrame, output.toPandas())
-
-        with _fsspec.open(location, "w") as out:
-            df.to_csv(
-                out,
-                sep="\t",
-                header=True,
-                index=False,
-                quoting=_csv.QUOTE_NONE,
+        if location.endswith(".parquet"):
+            output.write.parquet(
+                location,
+                mode=kwargs.get("mode", "overwrite"),
             )
+        else:
+            try:
+                import polars as _pl
+
+                pa_tbl = output._collect_as_arrow()
+                pl_df = _pl.from_arrow(pa_tbl)
+                with _fsspec.open(location, "wb") as out:
+                    pl_df.write_csv(
+                        out,
+                        separator="\t",
+                        include_header=True,
+                        quote_style="never",
+                    )
+            except Exception:
+                # Fallback to Pandas if Arrow/Polars path is unavailable
+                df: _pd.DataFrame = _cast(_pd.DataFrame, output.toPandas())
+                with _fsspec.open(location, "w") as out:
+                    df.to_csv(
+                        out,
+                        sep="\t",
+                        header=True,
+                        index=False,
+                        quoting=_csv.QUOTE_NONE,
+                    )
 
     # 5. Return
     return output
