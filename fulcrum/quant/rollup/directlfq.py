@@ -104,82 +104,88 @@ def _estimate_directlfq_track(
     if pdf.empty:
         return _pd.DataFrame(columns=result_columns)
 
-    wide = pdf.pivot_table(
-        index=["__entity_id", "__feature_id"],
-        columns=sample_column,
-        values=intensity_column,
-        aggfunc="first",
-        fill_value=None,
-    )
+    f_vals = pdf["__feature_id"].to_numpy()
+    s_vals = pdf[sample_column].to_numpy()
+    v_vals = pdf[intensity_column].to_numpy(dtype=_np.float64, copy=False)
 
-    if wide.empty:
+    valid_mask = ~_np.isnan(v_vals)
+    if not _np.any(valid_mask):
         return _pd.DataFrame(columns=result_columns)
 
-    wide.replace(0, _np.nan, inplace=True)
+    f_valid = f_vals[valid_mask]
+    s_valid = s_vals[valid_mask]
+    v_valid = v_vals[valid_mask]
 
-    wide_is_neg = wide < 0
-    if (wide_is_neg).any().any():
+    u_f = _np.unique(f_valid)
+    u_s = _np.unique(s_valid)
+    if len(u_f) == 0 or len(u_s) == 0:
+        return _pd.DataFrame(columns=result_columns)
+
+    f_pos = _np.searchsorted(u_f, f_valid)
+    s_pos = _np.searchsorted(u_s, s_valid)
+
+    mat = _np.full((len(u_f), len(u_s)), _np.nan, dtype=_np.float64)
+    # Reverse assignment ensures first non-NaN occurrence wins, matching aggfunc="first"
+    mat[f_pos[::-1], s_pos[::-1]] = v_valid[::-1]
+
+    mat[mat == 0.0] = _np.nan
+    neg_mask = mat < 0.0
+    if _np.any(neg_mask):
         _logger.warning(
             "Negative intensity values found for %s",
             entity_label,
         )
-        wide[wide_is_neg] = _np.nan
+        mat[neg_mask] = _np.nan
 
-    if wide.notna().sum().sum() == 0:
+    if not _np.any(~_np.isnan(mat)):
         return _pd.DataFrame(columns=result_columns)
 
     from directlfq import config as _lfq_config
 
     _lfq_config.setup_logging = lambda *_, **__: ()
     _lfq_config.check_wether_to_copy_numpy_arrays_derived_from_pandas()
-
-    if not _lfq_config.COPY_NUMPY_ARRAYS_DERIVED_FROM_PANDAS:
-        if not wide.to_numpy(copy=False).flags.writeable:
-            _lfq_config.COPY_NUMPY_ARRAYS_DERIVED_FROM_PANDAS = True
+    _lfq_config.COPY_NUMPY_ARRAYS_DERIVED_FROM_PANDAS = True
 
     from directlfq.protein_intensity_estimation import (
-        estimate_protein_intensities,
+        calculate_peptide_and_protein_intensities,
     )
 
     _logging.getLogger("directlfq").setLevel(directlfq_log_level)
-
-    wide = _np.log2(wide)
-    wide.index.set_names(
-        [_lfq_config.PROTEIN_ID, _lfq_config.QUANT_ID],
-        inplace=True,
-    )
     _lfq_config.set_compile_normalized_ion_table(False)
 
-    protein_df, _ = estimate_protein_intensities(
+    eid = pdf["__entity_id"].iloc[0]
+    log_mat = _np.log2(mat)
+    idx = _pd.MultiIndex.from_arrays(
+        [_np.full(len(u_f), eid), u_f],
+        names=[_lfq_config.PROTEIN_ID, _lfq_config.QUANT_ID],
+    )
+    wide = _pd.DataFrame(log_mat, index=idx, columns=u_s)
+
+    prot_profile, _ = calculate_peptide_and_protein_intensities(
+        0,
         wide,
-        min_nonan=1,
         num_samples_quadratic=10,
-        num_cores=1,
+        min_nonan=1,
     )
 
-    if protein_df.empty:
+    if prot_profile is None:
         return _pd.DataFrame(columns=result_columns)
 
-    protein_df.rename(
-        columns={_lfq_config.PROTEIN_ID: "__entity_id"},
-        inplace=True,
+    linear_profile = _np.where(_np.isnan(prot_profile), 0.0, 2.0 ** prot_profile)
+
+    return _pd.DataFrame(
+        {
+            "__entity_id": _np.full(len(u_s), eid, dtype=_np.int64),
+            sample_column: u_s,
+            intensity_output_column: linear_profile.astype(_np.float64),
+        }
     )
 
-    protein_long = (
-        protein_df.set_index("__entity_id")
-        .stack()
-        .reset_index()
-        .rename(columns={"level_1": sample_column, 0: intensity_output_column})
-    )
 
-    return protein_long[result_columns]
-
-
-def _estimate_directlfq_partition(
-    pdf: _pd.DataFrame,
+def _estimate_directlfq_entity_prepared(
+    prepared_pdf: _pd.DataFrame,
     *,
     sample_column: str,
-    feature_key_columns: _Sequence[str],
     intensity_column_map: _Sequence[tuple[str, str]],
     directlfq_log_level: int,
 ) -> _pd.DataFrame:
@@ -188,13 +194,10 @@ def _estimate_directlfq_partition(
     ]
     result_columns = ["__entity_id", sample_column, *output_columns]
 
-    if pdf.empty:
+    if prepared_pdf.empty:
         return _pd.DataFrame(columns=result_columns)
 
-    entity_id = pdf["__entity_id"].iloc[0]
-    prepared_pdf = pdf.assign(
-        __feature_id=_make_feature_id(pdf, feature_key_columns),
-    )
+    entity_id = prepared_pdf["__entity_id"].iloc[0]
 
     track_series = []
     for source_column, output_column in intensity_column_map:
@@ -225,12 +228,33 @@ def _estimate_directlfq_partition(
             merged_tracks[output_column] = _np.nan
 
     result = merged_tracks[result_columns].copy()
-
-    # Normalize returned sample values to plain Python-object dtype before
-    # Spark/Arrow serializes the pandas UDF result.
     result[sample_column] = result[sample_column].astype(object)
-
     return result
+
+
+def _estimate_directlfq_partition(
+    pdf: _pd.DataFrame,
+    *,
+    sample_column: str,
+    feature_key_columns: _Sequence[str],
+    intensity_column_map: _Sequence[tuple[str, str]],
+    directlfq_log_level: int,
+) -> _pd.DataFrame:
+    if pdf.empty:
+        output_columns = [
+            output_column for _, output_column in intensity_column_map
+        ]
+        return _pd.DataFrame(columns=["__entity_id", sample_column, *output_columns])
+
+    prepared_pdf = pdf.assign(
+        __feature_id=_make_feature_id(pdf, feature_key_columns),
+    )
+    return _estimate_directlfq_entity_prepared(
+        prepared_pdf,
+        sample_column=sample_column,
+        intensity_column_map=intensity_column_map,
+        directlfq_log_level=directlfq_log_level,
+    )
 
 
 def roll_up_directlfq(
@@ -349,7 +373,10 @@ def roll_up_directlfq(
         )
         .persist(_StorageLevel.DISK_ONLY)
     )
-    entity_map.count()
+    n_entities = entity_map.count()
+    default_par = max(1, filtered.data.sparkSession.sparkContext.defaultParallelism)
+    target_parts = max(1, min(default_par * 2, max(1, n_entities // 100)))
+
     data_with_aliases = filtered.data.alias("__directlfq_data")
     entity_map_with_aliases = entity_map.alias("__directlfq_entity_map")
     entity_join_condition = _reduce(
@@ -376,15 +403,60 @@ def roll_up_directlfq(
             ]
         ],
     )
-    intensities = directlfq_input.groupBy("__entity_id").applyInPandas(
-        lambda pdf: _estimate_directlfq_partition(
-            pdf,
-            sample_column=sample_column,
-            feature_key_columns=feature_keys,
-            intensity_column_map=intensity_column_map,
-            directlfq_log_level=directlfq_log_level,
-        ),
-        schema,
+
+    def _stream_directlfq_batches(
+        batch_iter: _Any,
+    ) -> _Any:
+        carry = None
+        for chunk in batch_iter:
+            if chunk.empty:
+                continue
+            chunk = chunk.assign(
+                __feature_id=_make_feature_id(chunk, feature_keys)
+            )
+            if carry is not None:
+                chunk = _pd.concat([carry, chunk], ignore_index=True)
+                carry = None
+            eids = chunk["__entity_id"].to_numpy()
+            cuts = _np.flatnonzero(eids[:-1] != eids[1:]) + 1
+            if len(cuts) == 0:
+                carry = chunk
+                continue
+            carry = chunk.iloc[cuts[-1] :].copy()
+            ready = chunk.iloc[: cuts[-1]]
+            out_frames = []
+            for s_idx, e_idx in zip(_np.r_[0, cuts[:-1]], cuts):
+                sub = ready.iloc[s_idx:e_idx]
+                res = _estimate_directlfq_entity_prepared(
+                    sub,
+                    sample_column=sample_column,
+                    intensity_column_map=intensity_column_map,
+                    directlfq_log_level=directlfq_log_level,
+                )
+                if not res.empty:
+                    out_frames.append(res)
+            if out_frames:
+                yield _pd.concat(out_frames, ignore_index=True)
+
+        if carry is not None and not carry.empty:
+            res = _estimate_directlfq_entity_prepared(
+                carry,
+                sample_column=sample_column,
+                intensity_column_map=intensity_column_map,
+                directlfq_log_level=directlfq_log_level,
+            )
+            if not res.empty:
+                yield res
+
+    intensities = (
+        directlfq_input.withColumn(
+            "__bucket",
+            (_fns.col("__entity_id") % _fns.lit(target_parts)).cast("int"),
+        )
+        .repartition(target_parts, "__bucket")
+        .drop("__bucket")
+        .sortWithinPartitions("__entity_id")
+        .mapInPandas(_stream_directlfq_batches, schema)
     )
     intensities = intensities.join(
         entity_map, on="__entity_id", how="inner"
