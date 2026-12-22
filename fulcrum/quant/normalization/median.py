@@ -25,6 +25,21 @@ __all__ = [
 ]
 
 
+def _make_temp_col_names(
+    existing_columns, count: int, prefix: str = "__norm_tmp_"
+) -> list[str]:
+    used = set(existing_columns)
+    names: list[str] = []
+    idx = 0
+    while len(names) < count:
+        cand = f"{prefix}{idx}"
+        idx += 1
+        if cand not in used:
+            used.add(cand)
+            names.append(cand)
+    return names
+
+
 class MedianNormalizer(BasicNormalizer):
     """
     Computes median normalization
@@ -32,6 +47,68 @@ class MedianNormalizer(BasicNormalizer):
 
     def __init__(self):
         self.__name__ = "median"
+
+    def __call__(
+        self,
+        dataset: _PsmIntensityDataset,
+        *_,
+        qval_thresh=None,
+        include_decoys=False,
+        global_scaling_relative_error: float = 0.001,
+        **kwargs,
+    ) -> _PsmIntensityDataset:
+        if _:
+            raise TypeError("Unsupported: additional positional arguments!")
+
+        norm_col_name = (
+            dataset.intensity_column + "_normalized_" + self.__name__
+        )
+
+        intensities = _get_filtered_intensities(
+            dataset,
+            qval_thresh=qval_thresh if qval_thresh is not None else 1.0,
+            include_decoys=include_decoys,
+        )
+
+        sample_col, int_col, med_col = _make_temp_col_names(
+            dataset.data.columns, 3
+        )
+
+        narrow = dataset.data.select(
+            dataset.samples.alias(sample_col),
+            intensities.alias(int_col),
+        ).filter(_fns.col(int_col).isNotNull())
+
+        global_median = narrow.approxQuantile(
+            int_col, [0.5], relativeError=global_scaling_relative_error
+        )[0]
+
+        sample_meds = narrow.groupBy(sample_col).agg(
+            self.get_median_column(_fns.col(int_col), **kwargs)
+            .cast("double")
+            .alias(med_col)
+        )
+
+        normalized_df = (
+            dataset.data.join(
+                _fns.broadcast(sample_meds),
+                dataset.samples.eqNullSafe(_fns.col(sample_col)),
+                how="leftouter",
+            )
+            .withColumn(
+                norm_col_name,
+                dataset.intensities
+                / _fns.col(med_col)
+                * _fns.lit(global_median),
+            )
+            .drop(sample_col, med_col)
+        )
+
+        return dataset.with_data(
+            normalized_df,
+            intensity_column=norm_col_name,
+            intensity_columns=[norm_col_name, *dataset.intensity_columns],
+        )
 
     def get_normalized_column(
         self,
@@ -204,6 +281,109 @@ class MedianDenseNormalizer(MedianNormalizer):
     def __init__(self):
         super().__init__()
         self.__name__ = "mediandense"
+
+    def __call__(
+        self,
+        dataset: _PsmIntensityDataset,
+        *_,
+        qval_thresh=None,
+        include_decoys=False,
+        density_thresh: float = 0.8,
+        global_scaling_relative_error: float = 0.001,
+        **kwargs,
+    ) -> _PsmIntensityDataset:
+        if _:
+            raise TypeError("Unsupported: additional positional arguments!")
+
+        if getattr(dataset, "charge_column", None) is None:
+            raise TypeError("MedianDenseNormalizer requires a charge_column!")
+
+        norm_col_name = (
+            dataset.intensity_column + "_normalized_" + self.__name__
+        )
+
+        intensities = _get_filtered_intensities(
+            dataset,
+            qval_thresh=qval_thresh if qval_thresh is not None else 1.0,
+            include_decoys=include_decoys,
+        )
+
+        (
+            sample_col,
+            pep_col,
+            chg_col,
+            int_col,
+            cnt_col,
+            med_col,
+            r_pep_col,
+            r_chg_col,
+        ) = _make_temp_col_names(dataset.data.columns, 8)
+
+        narrow = dataset.data.select(
+            dataset.samples.alias(sample_col),
+            dataset.peptides.alias(pep_col),
+            dataset.charges.alias(chg_col),
+            intensities.alias(int_col),
+        )
+
+        n_samples = narrow.select(_fns.countDistinct(sample_col)).collect()[0][
+            0
+        ]
+
+        dense_precs = (
+            narrow.groupBy(pep_col, chg_col)
+            .agg(_fns.count(sample_col).alias(cnt_col))
+            .filter(_fns.col(cnt_col) >= density_thresh * n_samples)
+            .select(
+                _fns.col(pep_col).alias(r_pep_col),
+                _fns.col(chg_col).alias(r_chg_col),
+            )
+        )
+
+        dense_cond = _fns.col(pep_col).eqNullSafe(
+            _fns.col(r_pep_col)
+        ) & _fns.col(chg_col).eqNullSafe(_fns.col(r_chg_col))
+
+        dense_ints = (
+            narrow.filter(_fns.col(int_col).isNotNull())
+            .join(
+                dense_precs,
+                on=dense_cond,
+                how="inner",
+            )
+            .drop(r_pep_col, r_chg_col)
+        )
+
+        global_median = dense_ints.approxQuantile(
+            int_col, [0.5], relativeError=global_scaling_relative_error
+        )[0]
+
+        sample_meds = dense_ints.groupBy(sample_col).agg(
+            self.get_median_column(_fns.col(int_col), **kwargs)
+            .cast("double")
+            .alias(med_col)
+        )
+
+        normalized_df = (
+            dataset.data.join(
+                _fns.broadcast(sample_meds),
+                dataset.samples.eqNullSafe(_fns.col(sample_col)),
+                how="leftouter",
+            )
+            .withColumn(
+                norm_col_name,
+                dataset.intensities
+                / _fns.col(med_col)
+                * _fns.lit(global_median),
+            )
+            .drop(sample_col, med_col)
+        )
+
+        return dataset.with_data(
+            normalized_df,
+            intensity_column=norm_col_name,
+            intensity_columns=[norm_col_name, *dataset.intensity_columns],
+        )
 
     def get_normalized_column(
         self,
