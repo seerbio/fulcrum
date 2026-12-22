@@ -501,7 +501,7 @@ def mbr_workflow(
 
     confs_inferred = base_conf.with_data(
         base_conf.data.join(
-            _fns.broadcast(firstpass_lookup),
+            firstpass_lookup,
             on=[base_conf.peptide_column, base_conf.charge_column],
             how="leftouter",
         ).withColumns(

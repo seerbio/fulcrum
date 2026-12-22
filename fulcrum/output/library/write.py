@@ -76,6 +76,9 @@ def write_library(
     **Output** -- Libraries are written in a TSV format compatible with DIA-NN and EncyclopeDIA, and
     suitable for conversion to other formats using existing tools. For more information see
     `DIA-NN format documentation <https://github.com/vdemichev/DiaNN#spectral-library-formats>`_.
+    If ``location`` ends with ``.parquet``, the output is instead written as a Spark Parquet
+    directory (using ``mode`` from ``kwargs``, defaulting to ``"overwrite"``) rather than a single
+    TSV file.
     Each row represents a single fragment ion in the library. If ``location`` is truthy
     the library will be written to that location. In all cases, the same dataset is returned by
     this function as a PySpark DataFrame.
@@ -186,9 +189,9 @@ def write_library(
     # 1. Filter / normalize
     psms = filter_psms(peptides, threshold_col, qval_thresh, include_decoys)
 
-    if _logger.isEnabledFor(_logging.DEBUG):
+    if _logger.isEnabledFor(_logging.INFO):
         n_filt = psms.data.count()
-        _logger.debug("Building library from %d PSMs (after filtering)", n_filt)
+        _logger.info("Building library from %d PSMs (after filtering)", n_filt)
         assert n_filt >= 0
     else:
         assert not psms.data.isEmpty()
@@ -356,11 +359,16 @@ def write_library(
                 mode=kwargs.get("mode", "overwrite"),
             )
         else:
+            pl_df = None
             try:
                 import polars as _pl
 
                 pa_tbl = output._collect_as_arrow()
                 pl_df = _pl.from_arrow(pa_tbl)
+            except (ImportError, ModuleNotFoundError, TypeError, ValueError):
+                pl_df = None
+
+            if pl_df is not None:
                 with _fsspec.open(location, "wb") as out:
                     pl_df.write_csv(
                         out,
@@ -368,8 +376,8 @@ def write_library(
                         include_header=True,
                         quote_style="never",
                     )
-            except Exception:
-                # Fallback to Pandas if Arrow/Polars path is unavailable
+            else:
+                # Fallback to Pandas if Arrow/Polars conversion is unavailable
                 df: _pd.DataFrame = _cast(_pd.DataFrame, output.toPandas())
                 with _fsspec.open(location, "w") as out:
                     df.to_csv(

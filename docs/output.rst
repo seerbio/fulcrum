@@ -108,8 +108,9 @@ Library Backend
 
 The :py:func:`write_library <fulcrum.output.write_library>` backend converts PSM identifications into a spectral
 library format compatible with DIA-NN and EncyclopeDIA. Libraries are written in TSV format where each row
-represents a single fragment ion. The library includes retention time, theoretical precursor properties, and
-experimental fragment ion m/z and intensity values.
+represents a single fragment ion. If ``location`` ends with ``.parquet``, the backend instead writes a Spark
+Parquet directory (honoring ``mode``, defaulting to ``"overwrite"``). The library includes retention time,
+theoretical precursor properties, and experimental fragment ion m/z and intensity values.
 
 .. code :: toml
 
