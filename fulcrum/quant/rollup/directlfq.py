@@ -123,9 +123,9 @@ def _estimate_directlfq_track(
     if len(u_f) == 0 or len(u_s) == 0:
         return _pd.DataFrame(columns=result_columns)
 
-    # Compute unique linear cell offsets and keep strictly the first valid occurrence,
-    # matching pandas pivot_table(..., aggfunc="first") without relying on repeated
-    # advanced-index write order.
+    # Compute unique linear cell offsets and keep the first row within the
+    # deterministically sorted entity partition (smallest non-NaN intensity
+    # tuple when duplicate (entity, feature, sample) rows exist).
     offsets = f_codes.astype(_np.int64) * len(u_s) + s_codes.astype(_np.int64)
     _, first_idx = _np.unique(offsets, return_index=True)
 
