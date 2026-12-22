@@ -51,6 +51,35 @@ from ..search import (
 _logger = _logging.getLogger(__name__)
 
 
+def _maybe_broadcast_lookup(df):
+    """Apply a broadcast hint only when Catalyst size stats fit the SQL conf threshold."""
+    try:
+        threshold = int(
+            df.sparkSession._jsparkSession.sessionState()
+            .conf()
+            .autoBroadcastJoinThreshold()
+        )
+        if threshold > 0:
+            # sizeInBytes() returns a Scala BigInt; Py4J does not implement __int__
+            # directly on it, so convert via str() before comparing.
+            est_bytes = int(
+                str(
+                    df._jdf.queryExecution()
+                    .optimizedPlan()
+                    .stats()
+                    .sizeInBytes()
+                )
+            )
+            if 0 < est_bytes <= threshold:
+                return _fns.broadcast(df)
+    except Exception:
+        _logger.debug(
+            "Skipping broadcast hint for firstpass_lookup; stats unavailable",
+            exc_info=True,
+        )
+    return df
+
+
 def mbr_workflow(
     library: _Optional[_Dict[str, _Any]] = None,
     search: _Optional[_Dict[str, _Any]] = None,
@@ -481,29 +510,29 @@ def mbr_workflow(
         },
     }
 
+    firstpass_lookup = firstpass_confs_inferred.data.select(
+        firstpass_confs_inferred.peptides.alias(base_conf.peptide_column),
+        firstpass_confs_inferred.charges.alias(base_conf.charge_column),
+        firstpass_confs_inferred.qvalues.alias("library-qvalue"),
+        *(
+            firstpass_confs_inferred.errprobs.alias("library-errprob")
+            for c in [firstpass_confs_inferred.errprob_column]
+            if c
+        ),
+        "protein_group",
+        *(
+            c
+            for c in ["all_proteins"]
+            if c in firstpass_confs_inferred.data.columns
+        ),
+        "proteotypic",
+    )
+
+    firstpass_lookup = _maybe_broadcast_lookup(firstpass_lookup)
+
     confs_inferred = base_conf.with_data(
         base_conf.data.join(
-            firstpass_confs_inferred.data.select(
-                firstpass_confs_inferred.peptides.alias(
-                    base_conf.peptide_column
-                ),
-                firstpass_confs_inferred.charges.alias(
-                    base_conf.charge_column
-                ),
-                firstpass_confs_inferred.qvalues.alias("library-qvalue"),
-                *(
-                    firstpass_confs_inferred.errprobs.alias("library-errprob")
-                    for c in [firstpass_confs_inferred.errprob_column]
-                    if c
-                ),
-                "protein_group",
-                *(
-                    c
-                    for c in ["all_proteins"]
-                    if c in firstpass_confs_inferred.data.columns
-                ),
-                "proteotypic",
-            ),
+            firstpass_lookup,
             on=[base_conf.peptide_column, base_conf.charge_column],
             how="leftouter",
         ).withColumns(
