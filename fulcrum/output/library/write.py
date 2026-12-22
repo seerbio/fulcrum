@@ -186,6 +186,9 @@ def write_library(
     if include_decoys is None:
         include_decoys = peptide_kwargs.pop("include_decoys", False)
 
+    # Extract output-only write mode before forwarding kwargs to spectra_backend
+    write_mode = kwargs.pop("mode", "overwrite")
+
     # 1. Filter / normalize
     psms = filter_psms(peptides, threshold_col, qval_thresh, include_decoys)
 
@@ -356,7 +359,7 @@ def write_library(
         if location.endswith(".parquet"):
             output.write.parquet(
                 location,
-                mode=kwargs.get("mode", "overwrite"),
+                mode=write_mode,
             )
         else:
             pl_df = None

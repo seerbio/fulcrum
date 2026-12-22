@@ -168,9 +168,39 @@ class TestFulcrum99Fixes(unittest.TestCase):
                         qval_thresh=0.01,
                     )
 
-    def test_mbr_source_no_unconditional_firstpass_broadcast(self):
+    def test_mbr_source_uses_size_aware_firstpass_broadcast(self):
         src = Path(mbr_mod.__file__).read_text(encoding="utf-8")
-        self.assertNotIn("_fns.broadcast(firstpass_lookup)", src)
+        self.assertIn("autoBroadcastJoinThreshold", src)
+        self.assertIn("sizeInBytes()", src)
+
+    def test_mode_kwarg_not_forwarded_to_spectra_backend(self):
+        ds = self._make_dataset(
+            [("PEPTIDEK", 2, 500.0, 10.0, True, 0.001, "s1", [[100.0, 1.0]])]
+        )
+        seen_kwargs = {}
+
+        def _backend(_p, **kw):
+            seen_kwargs.update(kw)
+            return ds
+
+        with tempfile.TemporaryDirectory() as td:
+            out_path = Path(td) / "lib.parquet"
+            write_library(
+                ConfidenceDataset(
+                    ds.data.drop("charge", "mz", "rt", "peaks"),
+                    peptide_column="peptide",
+                    target_column="target",
+                    qvalue_column="qval",
+                    spectrum_columns=["spec"],
+                    score_columns=[],
+                ),
+                spectra_backend=_backend,
+                location=str(out_path),
+                qval_thresh=0.01,
+                mode="overwrite",
+            )
+            self.assertTrue(out_path.is_dir())
+        self.assertNotIn("mode", seen_kwargs)
 
     def test_parquet_output_mode_writes_directory_and_is_documented(self):
         ds = self._make_dataset(
