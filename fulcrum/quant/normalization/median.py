@@ -25,6 +25,19 @@ __all__ = [
 ]
 
 
+def _make_temp_col_names(existing_columns, count: int, prefix: str = "__norm_tmp_") -> list[str]:
+    used = set(existing_columns)
+    names: list[str] = []
+    idx = 0
+    while len(names) < count:
+        cand = f"{prefix}{idx}"
+        idx += 1
+        if cand not in used:
+            used.add(cand)
+            names.append(cand)
+    return names
+
+
 class MedianNormalizer(BasicNormalizer):
     """
     Computes median normalization
@@ -55,46 +68,50 @@ class MedianNormalizer(BasicNormalizer):
             include_decoys=include_decoys,
         )
 
+        sample_col, int_col, med_col = _make_temp_col_names(
+            dataset.data.columns, 3
+        )
+
         narrow = dataset.data.select(
-            dataset.samples.alias("__norm_sample"),
-            intensities.alias("__norm_int"),
-        ).filter(_fns.col("__norm_int").isNotNull())
+            dataset.samples.alias(sample_col),
+            intensities.alias(int_col),
+        ).filter(_fns.col(int_col).isNotNull())
 
         global_median = narrow.approxQuantile(
-            "__norm_int", [0.5], relativeError=global_scaling_relative_error
+            int_col, [0.5], relativeError=global_scaling_relative_error
         )[0]
 
-        sample_scales_pdf = (
-            narrow.groupBy("__norm_sample")
+        sample_meds_pdf = (
+            narrow.groupBy(sample_col)
             .agg(
-                self.get_median_column(_fns.col("__norm_int"), **kwargs).alias(
-                    "__sample_med"
-                )
-            )
-            .select(
-                _fns.col("__norm_sample").cast("string"),
-                (_fns.lit(global_median) / _fns.col("__sample_med"))
+                self.get_median_column(_fns.col(int_col), **kwargs)
                 .cast("double")
-                .alias("__norm_scale"),
+                .alias(med_col)
             )
             .toPandas()
         )
-        sample_scales = dataset.data.sparkSession.createDataFrame(
-            sample_scales_pdf,
-            schema="__norm_sample string, __norm_scale double",
+        sample_type = dataset.data.schema[
+            dataset.sample_column
+        ].dataType.simpleString()
+        sample_meds = dataset.data.sparkSession.createDataFrame(
+            sample_meds_pdf,
+            schema=f"`{sample_col}` {sample_type}, `{med_col}` double",
             verifySchema=False,
         )
 
         normalized_df = (
             dataset.data.join(
-                _fns.broadcast(sample_scales),
-                dataset.samples == _fns.col("__norm_sample"),
+                _fns.broadcast(sample_meds),
+                dataset.samples.eqNullSafe(_fns.col(sample_col)),
                 how="leftouter",
             )
             .withColumn(
-                norm_col_name, dataset.intensities * _fns.col("__norm_scale")
+                norm_col_name,
+                dataset.intensities
+                / _fns.col(med_col)
+                * _fns.lit(global_median),
             )
-            .drop("__norm_sample", "__norm_scale")
+            .drop(sample_col, med_col)
         )
 
         return dataset.with_data(
@@ -301,63 +318,76 @@ class MedianDenseNormalizer(MedianNormalizer):
             include_decoys=include_decoys,
         )
 
-        narrow = dataset.data.select(
-            dataset.samples.alias("__norm_sample"),
-            dataset.peptides.alias("__norm_pep"),
-            dataset.charges.alias("__norm_chg"),
-            intensities.alias("__norm_int"),
+        sample_col, pep_col, chg_col, int_col, cnt_col, med_col, r_pep_col, r_chg_col = _make_temp_col_names(
+            dataset.data.columns, 8
         )
 
-        n_samples = narrow.select(_fns.countDistinct("__norm_sample")).collect()[0][0]
+        narrow = dataset.data.select(
+            dataset.samples.alias(sample_col),
+            dataset.peptides.alias(pep_col),
+            dataset.charges.alias(chg_col),
+            intensities.alias(int_col),
+        )
+
+        n_samples = narrow.select(_fns.countDistinct(sample_col)).collect()[0][0]
 
         dense_precs = (
-            narrow.groupBy("__norm_pep", "__norm_chg")
-            .agg(_fns.count("__norm_sample").alias("__n"))
-            .filter(_fns.col("__n") >= density_thresh * n_samples)
-            .select("__norm_pep", "__norm_chg")
+            narrow.groupBy(pep_col, chg_col)
+            .agg(_fns.count(sample_col).alias(cnt_col))
+            .filter(_fns.col(cnt_col) >= density_thresh * n_samples)
+            .select(
+                _fns.col(pep_col).alias(r_pep_col),
+                _fns.col(chg_col).alias(r_chg_col),
+            )
         )
 
-        dense_ints = narrow.filter(_fns.col("__norm_int").isNotNull()).join(
-            _fns.broadcast(dense_precs),
-            on=["__norm_pep", "__norm_chg"],
-            how="inner",
+        dense_cond = _fns.col(pep_col).eqNullSafe(
+            _fns.col(r_pep_col)
+        ) & _fns.col(chg_col).eqNullSafe(_fns.col(r_chg_col))
+
+        dense_ints = (
+            narrow.filter(_fns.col(int_col).isNotNull())
+            .join(
+                _fns.broadcast(dense_precs),
+                on=dense_cond,
+                how="inner",
+            )
+            .drop(r_pep_col, r_chg_col)
         )
 
         global_median = dense_ints.approxQuantile(
-            "__norm_int", [0.5], relativeError=global_scaling_relative_error
+            int_col, [0.5], relativeError=global_scaling_relative_error
         )[0]
 
-        sample_scales_pdf = (
-            dense_ints.groupBy("__norm_sample")
+        sample_meds_pdf = (
+            dense_ints.groupBy(sample_col)
             .agg(
-                self.get_median_column(_fns.col("__norm_int"), **kwargs).alias(
-                    "__sample_med"
-                )
-            )
-            .select(
-                _fns.col("__norm_sample").cast("string"),
-                (_fns.lit(global_median) / _fns.col("__sample_med"))
+                self.get_median_column(_fns.col(int_col), **kwargs)
                 .cast("double")
-                .alias("__norm_scale"),
+                .alias(med_col)
             )
             .toPandas()
         )
-        sample_scales = dataset.data.sparkSession.createDataFrame(
-            sample_scales_pdf,
-            schema="__norm_sample string, __norm_scale double",
+        sample_type = dataset.data.schema[dataset.sample_column].dataType.simpleString()
+        sample_meds = dataset.data.sparkSession.createDataFrame(
+            sample_meds_pdf,
+            schema=f"`{sample_col}` {sample_type}, `{med_col}` double",
             verifySchema=False,
         )
 
         normalized_df = (
             dataset.data.join(
-                _fns.broadcast(sample_scales),
-                dataset.samples == _fns.col("__norm_sample"),
+                _fns.broadcast(sample_meds),
+                dataset.samples.eqNullSafe(_fns.col(sample_col)),
                 how="leftouter",
             )
             .withColumn(
-                norm_col_name, dataset.intensities * _fns.col("__norm_scale")
+                norm_col_name,
+                dataset.intensities
+                / _fns.col(med_col)
+                * _fns.lit(global_median),
             )
-            .drop("__norm_sample", "__norm_scale")
+            .drop(sample_col, med_col)
         )
 
         return dataset.with_data(
