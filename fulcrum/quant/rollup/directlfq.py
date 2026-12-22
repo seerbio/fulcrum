@@ -106,7 +106,7 @@ def _estimate_directlfq_track(
 
     f_vals = pdf["__feature_id"].to_numpy()
     s_vals = pdf[sample_column].to_numpy()
-    v_vals = pdf[intensity_column].to_numpy(dtype=_np.float64, copy=False)
+    v_vals = pdf[intensity_column].to_numpy(dtype=_np.float32, copy=False)
 
     valid_mask = ~_np.isnan(v_vals)
     if not _np.any(valid_mask):
@@ -124,7 +124,7 @@ def _estimate_directlfq_track(
     f_pos = _np.searchsorted(u_f, f_valid)
     s_pos = _np.searchsorted(u_s, s_valid)
 
-    mat = _np.full((len(u_f), len(u_s)), _np.nan, dtype=_np.float64)
+    mat = _np.full((len(u_f), len(u_s)), _np.nan, dtype=_np.float32)
     # Reverse assignment ensures first non-NaN occurrence wins, matching aggfunc="first"
     mat[f_pos[::-1], s_pos[::-1]] = v_valid[::-1]
 
@@ -162,8 +162,8 @@ def _estimate_directlfq_track(
     wide = _pd.DataFrame(log_mat, index=idx, columns=u_s)
 
     prot_profile, _ = calculate_peptide_and_protein_intensities(
-        0,
-        wide,
+        idx=0,
+        peptide_intensity_df=wide,
         num_samples_quadratic=10,
         min_nonan=1,
     )
@@ -171,13 +171,18 @@ def _estimate_directlfq_track(
     if prot_profile is None:
         return _pd.DataFrame(columns=result_columns)
 
-    linear_profile = _np.where(_np.isnan(prot_profile), 0.0, 2.0 ** prot_profile)
+    prot_arr = _np.asarray(prot_profile, dtype=_np.float64)
+    valid_profile = ~_np.isnan(prot_arr)
+    if not _np.any(valid_profile):
+        return _pd.DataFrame(columns=result_columns)
 
     return _pd.DataFrame(
         {
-            "__entity_id": _np.full(len(u_s), eid, dtype=_np.int64),
-            sample_column: u_s,
-            intensity_output_column: linear_profile.astype(_np.float64),
+            "__entity_id": _np.full(
+                int(_np.sum(valid_profile)), eid, dtype=_np.int64
+            ),
+            sample_column: u_s[valid_profile],
+            intensity_output_column: 2.0 ** prot_arr[valid_profile],
         }
     )
 
