@@ -60,8 +60,15 @@ def _maybe_broadcast_lookup(df):
             .autoBroadcastJoinThreshold()
         )
         if threshold > 0:
+            # sizeInBytes() returns a Scala BigInt; Py4J does not implement __int__
+            # directly on it, so convert via str() before comparing.
             est_bytes = int(
-                df._jdf.queryExecution().optimizedPlan().stats().sizeInBytes()
+                str(
+                    df._jdf.queryExecution()
+                    .optimizedPlan()
+                    .stats()
+                    .sizeInBytes()
+                )
             )
             if 0 < est_bytes <= threshold:
                 return _fns.broadcast(df)
