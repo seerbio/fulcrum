@@ -108,7 +108,9 @@ def _estimate_directlfq_track(
     s_vals = pdf[sample_column].to_numpy()
     v_vals = pdf[intensity_column].to_numpy(dtype=_np.float32, copy=False)
 
-    valid_mask = (~_np.isnan(v_vals)) & (~_pd.isna(f_vals)) & (~_pd.isna(s_vals))
+    valid_mask = (
+        (~_np.isnan(v_vals)) & (~_pd.isna(f_vals)) & (~_pd.isna(s_vals))
+    )
     if not _np.any(valid_mask):
         return _pd.DataFrame(columns=result_columns)
 
@@ -251,7 +253,9 @@ def _estimate_directlfq_partition(
         output_columns = [
             output_column for _, output_column in intensity_column_map
         ]
-        return _pd.DataFrame(columns=["__entity_id", sample_column, *output_columns])
+        return _pd.DataFrame(
+            columns=["__entity_id", sample_column, *output_columns]
+        )
 
     prepared_pdf = pdf.assign(
         __feature_id=_make_feature_id(pdf, feature_key_columns),
@@ -381,7 +385,9 @@ def roll_up_directlfq(
         .persist(_StorageLevel.DISK_ONLY)
     )
     n_entities = entity_map.count()
-    default_par = max(1, filtered.data.sparkSession.sparkContext.defaultParallelism)
+    default_par = max(
+        1, filtered.data.sparkSession.sparkContext.defaultParallelism
+    )
     target_parts = max(1, min(default_par * 2, max(1, n_entities // 100)))
 
     data_with_aliases = filtered.data.alias("__directlfq_data")
@@ -462,7 +468,15 @@ def roll_up_directlfq(
         )
         .repartition(target_parts, "__bucket")
         .drop("__bucket")
-        .sortWithinPartitions("__entity_id")
+        .sortWithinPartitions(
+            "__entity_id",
+            *feature_keys,
+            sample_column,
+            *[
+                _fns.col(source_column).asc_nulls_last()
+                for source_column, _ in intensity_column_map
+            ],
+        )
         .mapInPandas(_stream_directlfq_batches, schema)
     )
     intensities = intensities.join(

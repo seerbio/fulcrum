@@ -108,7 +108,9 @@ class TestDirectLFQStreamingFixes(unittest.TestCase):
             list(out.columns), ["__entity_id", "sample", "protein_intensity"]
         )
 
-    def test_duplicate_feature_sample_keeps_first_and_filters_null_sample(self):
+    def test_duplicate_feature_sample_keeps_first_and_filters_null_sample(
+        self,
+    ):
         captured = {}
 
         def _spy(*args, **kwargs):
@@ -140,6 +142,66 @@ class TestDirectLFQStreamingFixes(unittest.TestCase):
         self.assertEqual(list(wide.columns), ["s1", "s2"])
         self.assertAlmostEqual(float(wide.loc[(3, "p1"), "s1"]), 4.0)
         self.assertEqual(set(out["sample"]), {"s1", "s2"})
+
+    def test_roll_up_directlfq_deterministic_on_duplicate_rows(self):
+        from pyspark.sql import SparkSession
+        from wheely.mammoth import PsmIntensityDataset
+
+        spark = (
+            SparkSession.builder.master("local[2]")
+            .appName("test-directlfq-det")
+            .config("spark.driver.host", "127.0.0.1")
+            .config("spark.driver.bindAddress", "127.0.0.1")
+            .getOrCreate()
+        )
+        try:
+            rows = [
+                ("P1", "pep1", "s1", 200.0, True),
+                ("P1", "pep1", "s1", 100.0, True),
+                ("P1", "pep1", "s2", 400.0, True),
+                ("P1", "pep2", "s1", 50.0, True),
+                ("P1", "pep2", "s2", 100.0, True),
+            ]
+            results = []
+            for parts in (1, 4):
+                df = spark.createDataFrame(
+                    rows,
+                    schema=[
+                        "protein",
+                        "peptide",
+                        "sample",
+                        "intensity",
+                        "target",
+                    ],
+                ).repartition(parts)
+                ds = PsmIntensityDataset(
+                    df,
+                    protein_column="protein",
+                    protein_delim=";",
+                    peptide_column="peptide",
+                    sample_column="sample",
+                    intensity_column="intensity",
+                    intensity_columns=["intensity"],
+                    target_column="target",
+                    score_columns=[],
+                    spectrum_columns=[],
+                )
+                out = directlfq_mod.roll_up_directlfq(
+                    ds,
+                    entity_key_columns=["protein"],
+                    sample_column="sample",
+                    feature_key_columns=["peptide"],
+                    intensity_columns={"intensity": "prot_int"},
+                ).collect()
+                results.append(
+                    sorted(
+                        (r["protein"], r["sample"], float(r["prot_int"]))
+                        for r in out
+                    )
+                )
+            self.assertEqual(results[0], results[1])
+        finally:
+            spark.stop()
 
 
 if __name__ == "__main__":
