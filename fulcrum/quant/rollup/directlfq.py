@@ -108,7 +108,7 @@ def _estimate_directlfq_track(
     s_vals = pdf[sample_column].to_numpy()
     v_vals = pdf[intensity_column].to_numpy(dtype=_np.float32, copy=False)
 
-    valid_mask = ~_np.isnan(v_vals)
+    valid_mask = (~_np.isnan(v_vals)) & (~_pd.isna(f_vals)) & (~_pd.isna(s_vals))
     if not _np.any(valid_mask):
         return _pd.DataFrame(columns=result_columns)
 
@@ -116,17 +116,19 @@ def _estimate_directlfq_track(
     s_valid = s_vals[valid_mask]
     v_valid = v_vals[valid_mask]
 
-    u_f = _np.unique(f_valid)
-    u_s = _np.unique(s_valid)
+    f_codes, u_f = _pd.factorize(f_valid, sort=True)
+    s_codes, u_s = _pd.factorize(s_valid, sort=True)
     if len(u_f) == 0 or len(u_s) == 0:
         return _pd.DataFrame(columns=result_columns)
 
-    f_pos = _np.searchsorted(u_f, f_valid)
-    s_pos = _np.searchsorted(u_s, s_valid)
+    # Compute unique linear cell offsets and keep strictly the first valid occurrence,
+    # matching pandas pivot_table(..., aggfunc="first") without relying on repeated
+    # advanced-index write order.
+    offsets = f_codes.astype(_np.int64) * len(u_s) + s_codes.astype(_np.int64)
+    _, first_idx = _np.unique(offsets, return_index=True)
 
     mat = _np.full((len(u_f), len(u_s)), _np.nan, dtype=_np.float32)
-    # Reverse assignment ensures first non-NaN occurrence wins, matching aggfunc="first"
-    mat[f_pos[::-1], s_pos[::-1]] = v_valid[::-1]
+    mat[f_codes[first_idx], s_codes[first_idx]] = v_valid[first_idx]
 
     mat[mat == 0.0] = _np.nan
     neg_mask = mat < 0.0

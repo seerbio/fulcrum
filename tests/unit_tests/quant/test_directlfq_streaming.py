@@ -108,6 +108,39 @@ class TestDirectLFQStreamingFixes(unittest.TestCase):
             list(out.columns), ["__entity_id", "sample", "protein_intensity"]
         )
 
+    def test_duplicate_feature_sample_keeps_first_and_filters_null_sample(self):
+        captured = {}
+
+        def _spy(*args, **kwargs):
+            captured["wide"] = kwargs["peptide_intensity_df"].copy()
+            return (np.array([4.0, 5.0], dtype=np.float32), None)
+
+        pdf = pd.DataFrame(
+            {
+                "__entity_id": [3, 3, 3, 3],
+                "__feature_id": ["p1", "p1", "p1", "p1"],
+                "sample": ["s1", "s1", None, "s2"],
+                "intensity": [16.0, 999.0, 50.0, 32.0],
+            }
+        )
+        with patch(
+            "directlfq.protein_intensity_estimation.calculate_peptide_and_protein_intensities",
+            side_effect=_spy,
+        ):
+            out = directlfq_mod._estimate_directlfq_track(
+                pdf,
+                sample_column="sample",
+                intensity_column="intensity",
+                intensity_output_column="protein_intensity",
+                directlfq_log_level=40,
+                entity_label={"__entity_id": 3},
+            )
+
+        wide = captured["wide"]
+        self.assertEqual(list(wide.columns), ["s1", "s2"])
+        self.assertAlmostEqual(float(wide.loc[(3, "p1"), "s1"]), 4.0)
+        self.assertEqual(set(out["sample"]), {"s1", "s2"})
+
 
 if __name__ == "__main__":
     unittest.main()
