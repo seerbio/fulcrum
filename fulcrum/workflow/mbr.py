@@ -51,6 +51,28 @@ from ..search import (
 _logger = _logging.getLogger(__name__)
 
 
+def _maybe_broadcast_lookup(df):
+    """Apply a broadcast hint only when Catalyst size stats fit the SQL conf threshold."""
+    try:
+        threshold = int(
+            df.sparkSession._jsparkSession.sessionState()
+            .conf()
+            .autoBroadcastJoinThreshold()
+        )
+        if threshold > 0:
+            est_bytes = int(
+                df._jdf.queryExecution().optimizedPlan().stats().sizeInBytes()
+            )
+            if 0 < est_bytes <= threshold:
+                return _fns.broadcast(df)
+    except Exception:
+        _logger.debug(
+            "Skipping broadcast hint for firstpass_lookup; stats unavailable",
+            exc_info=True,
+        )
+    return df
+
+
 def mbr_workflow(
     library: _Optional[_Dict[str, _Any]] = None,
     search: _Optional[_Dict[str, _Any]] = None,
@@ -499,28 +521,7 @@ def mbr_workflow(
         "proteotypic",
     )
 
-    # Size-aware broadcast: only hint broadcast when Spark's Catalyst stats fit
-    # within spark.sql.autoBroadcastJoinThreshold (positive value).
-    try:
-        threshold = int(
-            firstpass_lookup.sparkSession.conf.get(
-                "spark.sql.autoBroadcastJoinThreshold", "10485760"
-            )
-        )
-        if threshold > 0:
-            est_bytes = (
-                firstpass_lookup._jdf.queryExecution()
-                .optimizedPlan()
-                .stats()
-                .sizeInBytes()
-            )
-            if 0 < est_bytes <= threshold:
-                firstpass_lookup = _fns.broadcast(firstpass_lookup)
-    except Exception:
-        _logger.debug(
-            "Skipping broadcast hint for firstpass_lookup; stats unavailable",
-            exc_info=True,
-        )
+    firstpass_lookup = _maybe_broadcast_lookup(firstpass_lookup)
 
     confs_inferred = base_conf.with_data(
         base_conf.data.join(

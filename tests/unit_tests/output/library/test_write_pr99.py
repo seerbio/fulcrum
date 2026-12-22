@@ -113,7 +113,9 @@ class TestFulcrum99Fixes(unittest.TestCase):
             score_columns=[],
         )
 
-    def test_empty_filtered_psms_at_info_level_does_not_fail_filter_guard(self):
+    def test_empty_filtered_psms_at_info_level_does_not_fail_filter_guard(
+        self,
+    ):
         ds = self._make_dataset(
             [("PEPTIDEK", 2, 500.0, 10.0, True, 0.5, "s1", [[100.0, 1.0]])]
         )
@@ -151,7 +153,9 @@ class TestFulcrum99Fixes(unittest.TestCase):
                 side_effect=PermissionError("no write access"),
             ), patch(
                 "pyspark.sql.DataFrame.toPandas",
-                side_effect=AssertionError("toPandas fallback must not run on I/O error"),
+                side_effect=AssertionError(
+                    "toPandas fallback must not run on I/O error"
+                ),
             ):
                 with self.assertRaises(PermissionError):
                     write_library(
@@ -168,10 +172,39 @@ class TestFulcrum99Fixes(unittest.TestCase):
                         qval_thresh=0.01,
                     )
 
-    def test_mbr_source_uses_size_aware_firstpass_broadcast(self):
-        src = Path(mbr_mod.__file__).read_text(encoding="utf-8")
-        self.assertIn("autoBroadcastJoinThreshold", src)
-        self.assertIn("sizeInBytes()", src)
+    def test_maybe_broadcast_lookup_respects_unit_suffixed_threshold(self):
+        df = self.spark.createDataFrame(
+            [("PEPTIDEK", 2, 0.01)], schema=["peptide", "charge", "qval"]
+        ).cache()
+        df.count()
+        prev = self.spark.conf.get("spark.sql.autoBroadcastJoinThreshold")
+        try:
+            # Fitting unit-suffixed threshold -> broadcast hint applied
+            self.spark.conf.set("spark.sql.autoBroadcastJoinThreshold", "10MB")
+            hinted = mbr_mod._maybe_broadcast_lookup(df)
+            self.assertIn(
+                "ResolvedHint",
+                hinted._jdf.queryExecution().logical().toString(),
+            )
+
+            # Disabled threshold (-1) -> no broadcast hint
+            self.spark.conf.set("spark.sql.autoBroadcastJoinThreshold", "-1")
+            disabled = mbr_mod._maybe_broadcast_lookup(df)
+            self.assertNotIn(
+                "ResolvedHint",
+                disabled._jdf.queryExecution().logical().toString(),
+            )
+
+            # Oversized (tiny 1b threshold) -> no broadcast hint
+            self.spark.conf.set("spark.sql.autoBroadcastJoinThreshold", "1b")
+            oversized = mbr_mod._maybe_broadcast_lookup(df)
+            self.assertNotIn(
+                "ResolvedHint",
+                oversized._jdf.queryExecution().logical().toString(),
+            )
+        finally:
+            self.spark.conf.set("spark.sql.autoBroadcastJoinThreshold", prev)
+            df.unpersist()
 
     def test_mode_kwarg_not_forwarded_to_spectra_backend(self):
         ds = self._make_dataset(
