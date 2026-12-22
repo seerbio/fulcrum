@@ -81,27 +81,15 @@ class MedianNormalizer(BasicNormalizer):
             int_col, [0.5], relativeError=global_scaling_relative_error
         )[0]
 
-        sample_meds_pdf = (
-            narrow.groupBy(sample_col)
-            .agg(
-                self.get_median_column(_fns.col(int_col), **kwargs)
-                .cast("double")
-                .alias(med_col)
-            )
-            .toPandas()
-        )
-        sample_type = dataset.data.schema[
-            dataset.sample_column
-        ].dataType.simpleString()
-        sample_meds = dataset.data.sparkSession.createDataFrame(
-            sample_meds_pdf,
-            schema=f"`{sample_col}` {sample_type}, `{med_col}` double",
-            verifySchema=False,
+        sample_meds = narrow.groupBy(sample_col).agg(
+            self.get_median_column(_fns.col(int_col), **kwargs)
+            .cast("double")
+            .alias(med_col)
         )
 
         normalized_df = (
             dataset.data.join(
-                _fns.broadcast(sample_meds),
+                sample_meds,
                 dataset.samples.eqNullSafe(_fns.col(sample_col)),
                 how="leftouter",
             )
@@ -348,7 +336,7 @@ class MedianDenseNormalizer(MedianNormalizer):
         dense_ints = (
             narrow.filter(_fns.col(int_col).isNotNull())
             .join(
-                _fns.broadcast(dense_precs),
+                dense_precs,
                 on=dense_cond,
                 how="inner",
             )
@@ -359,25 +347,15 @@ class MedianDenseNormalizer(MedianNormalizer):
             int_col, [0.5], relativeError=global_scaling_relative_error
         )[0]
 
-        sample_meds_pdf = (
-            dense_ints.groupBy(sample_col)
-            .agg(
-                self.get_median_column(_fns.col(int_col), **kwargs)
-                .cast("double")
-                .alias(med_col)
-            )
-            .toPandas()
-        )
-        sample_type = dataset.data.schema[dataset.sample_column].dataType.simpleString()
-        sample_meds = dataset.data.sparkSession.createDataFrame(
-            sample_meds_pdf,
-            schema=f"`{sample_col}` {sample_type}, `{med_col}` double",
-            verifySchema=False,
+        sample_meds = dense_ints.groupBy(sample_col).agg(
+            self.get_median_column(_fns.col(int_col), **kwargs)
+            .cast("double")
+            .alias(med_col)
         )
 
         normalized_df = (
             dataset.data.join(
-                _fns.broadcast(sample_meds),
+                sample_meds,
                 dataset.samples.eqNullSafe(_fns.col(sample_col)),
                 how="leftouter",
             )
