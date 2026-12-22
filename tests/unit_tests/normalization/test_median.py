@@ -1,7 +1,6 @@
 import logging
 import unittest
 
-import numpy as np
 from pyspark.sql import SparkSession
 from pyspark.sql.types import (
     BooleanType,
@@ -85,14 +84,17 @@ class TestMedianNormalizationFixes(unittest.TestCase):
         self.assertIn("__norm_sample", res.data.columns)
         self.assertIn("__norm_int", res.data.columns)
         self.assertIn("__norm_scale", res.data.columns)
+        self.assertIn(
+            "ResolvedHint",
+            res.data._jdf.queryExecution().logical().toString(),
+        )
 
         actual = [
             (r["sample"], r["peptide"], r[res.intensity_column])
             for r in res.data.collect()
         ]
         expected = [
-            (r["sample"], r["peptide"], r["ref"])
-            for r in ref_df.collect()
+            (r["sample"], r["peptide"], r["ref"]) for r in ref_df.collect()
         ]
         actual.sort(key=lambda x: ("" if x[0] is None else x[0], x[1]))
         expected.sort(key=lambda x: ("" if x[0] is None else x[0], x[1]))

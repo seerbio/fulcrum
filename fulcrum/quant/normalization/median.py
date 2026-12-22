@@ -25,7 +25,9 @@ __all__ = [
 ]
 
 
-def _make_temp_col_names(existing_columns, count: int, prefix: str = "__norm_tmp_") -> list[str]:
+def _make_temp_col_names(
+    existing_columns, count: int, prefix: str = "__norm_tmp_"
+) -> list[str]:
     used = set(existing_columns)
     names: list[str] = []
     idx = 0
@@ -89,7 +91,7 @@ class MedianNormalizer(BasicNormalizer):
 
         normalized_df = (
             dataset.data.join(
-                sample_meds,
+                _fns.broadcast(sample_meds),
                 dataset.samples.eqNullSafe(_fns.col(sample_col)),
                 how="leftouter",
             )
@@ -306,9 +308,16 @@ class MedianDenseNormalizer(MedianNormalizer):
             include_decoys=include_decoys,
         )
 
-        sample_col, pep_col, chg_col, int_col, cnt_col, med_col, r_pep_col, r_chg_col = _make_temp_col_names(
-            dataset.data.columns, 8
-        )
+        (
+            sample_col,
+            pep_col,
+            chg_col,
+            int_col,
+            cnt_col,
+            med_col,
+            r_pep_col,
+            r_chg_col,
+        ) = _make_temp_col_names(dataset.data.columns, 8)
 
         narrow = dataset.data.select(
             dataset.samples.alias(sample_col),
@@ -317,7 +326,9 @@ class MedianDenseNormalizer(MedianNormalizer):
             intensities.alias(int_col),
         )
 
-        n_samples = narrow.select(_fns.countDistinct(sample_col)).collect()[0][0]
+        n_samples = narrow.select(_fns.countDistinct(sample_col)).collect()[0][
+            0
+        ]
 
         dense_precs = (
             narrow.groupBy(pep_col, chg_col)
@@ -355,7 +366,7 @@ class MedianDenseNormalizer(MedianNormalizer):
 
         normalized_df = (
             dataset.data.join(
-                sample_meds,
+                _fns.broadcast(sample_meds),
                 dataset.samples.eqNullSafe(_fns.col(sample_col)),
                 how="leftouter",
             )
