@@ -360,16 +360,7 @@ def roll_up_directlfq(
         .distinct()
         .withColumn(
             "__entity_id",
-            _fns.row_number()
-            .over(
-                _Window.orderBy(
-                    *[
-                        _fns.col(column).asc_nulls_first()
-                        for column in entity_keys
-                    ]
-                )
-            )
-            .cast(_LongType()),
+            _fns.monotonically_increasing_id().cast(_LongType()),
         )
         .persist(_StorageLevel.DISK_ONLY)
     )
@@ -449,12 +440,7 @@ def roll_up_directlfq(
                 yield res
 
     intensities = (
-        directlfq_input.withColumn(
-            "__bucket",
-            (_fns.col("__entity_id") % _fns.lit(target_parts)).cast("int"),
-        )
-        .repartition(target_parts, "__bucket")
-        .drop("__bucket")
+        directlfq_input.repartition(target_parts, "__entity_id")
         .sortWithinPartitions("__entity_id")
         .mapInPandas(_stream_directlfq_batches, schema)
     )
